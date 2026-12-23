@@ -1,8 +1,8 @@
 {
   "name": "dsh-tongji-agi",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test \"test/**/*.test.js\""
   },
   "description": "Sync Tongji AGI chat models and monitor account balance and usage in DeepSeek Harness.",
   "license": "MIT",

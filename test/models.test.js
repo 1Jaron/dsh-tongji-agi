@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import TongjiBalance from '../index.js'
 import { ModelSync } from '../lib/models.js'
 
 const listing = (...data) => ({ status: 200, body: { data } })
 const keyRef = 'TONGJI_API_KEY'
 
-function setup(t, fetch = () => listing({ id: 'Chat' })) {
+function host(t) {
   const profile = {
     api: 'openai-completions', apiKeyEnv: keyRef, baseURL: 'https://agi.tongji.edu.cn/v1',
     models: [{ id: 'Base', name: 'My model', maxTokens: 321 }],
@@ -29,14 +30,62 @@ function setup(t, fetch = () => listing({ id: 'Chat' })) {
   const llm = { listModels: () => row.value.providers.tongji.models }
   const ctx = {
     key: 'fake-key', calls: 0, row, profile, llm,
-    credentials: { resolve: (ref) => ({ value: ref === keyRef && ctx.key }) },
+    credentials: { resolve: (ref) => ({ value: ref === keyRef && ctx.key }), readRecord: () => undefined },
     get: (name) => ({ settings, llm })[name],
     on: (_, callback) => { ctx.changed = callback },
     effect: (init) => { ctx.dispose = init(); t.after(ctx.dispose) },
   }
+  return ctx
+}
+
+function setup(t, fetch = () => listing({ id: 'Chat' })) {
+  const ctx = host(t)
   ctx.sync = new ModelSync(ctx, (...args) => { ctx.calls++; return fetch(...args) }, () => {})
   return ctx
 }
+
+test('严格注入下可启用余额服务，等宿主就绪后自动同步，支持手动同步与卸载', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const fixture = host(t)
+  const startup = Promise.withResolvers()
+  const services = { loader: { await: () => startup.promise } }
+  const disposers = []
+  const ctx = new Proxy({
+    get: (name) => services[name],
+    provide: (name, service) => { services[name] = service },
+    on: fixture.on,
+    effect: (init) => disposers.push(init()),
+  }, {
+    get(target, name) {
+      if (Object.hasOwn(target, name)) return target[name]
+      if (TongjiBalance.inject.includes(name)) return fixture[name]
+      throw new Error(`cannot get property "${String(name)}" without inject`)
+    },
+  })
+  const plugin = new TongjiBalance(ctx)
+  assert.equal(services.tongjiBalance, plugin)
+  plugin.models.fetchModels = async () => listing({ id: 'Model-' + ++fixture.calls })
+  assert.equal((await plugin.refreshBalance()).status, 'unconfigured')
+  assert.equal(fixture.calls, 0)
+  services.settings = fixture.get('settings')
+  services.llm = fixture.llm
+  startup.resolve()
+  assert.deepEqual((await plugin.checkModelConnection(false)).added, ['Model-1'])
+  assert.deepEqual((await plugin.checkModelConnection(true)).added, ['Model-2'])
+  assert.deepEqual(services.llm.listModels().map((m) => m.id), ['Base', 'Model-1', 'Model-2'])
+  assert.deepEqual(plugin.state.modelConnection.models, ['Model-2'])
+  delete services.llm
+  assert.equal((await plugin.checkModelConnection(true)).status, 'registration_failed')
+  assert.equal((await plugin.refreshBalance()).status, 'unconfigured')
+  services.llm = fixture.llm
+  for (const dispose of disposers) dispose()
+  t.mock.timers.tick(6 * 60 * 60_000)
+  fixture.changed(keyRef)
+  await plugin.checkModelConnection(true)
+  assert.equal(fixture.calls, 2)
+  assert.ok(plugin.accountSession.signal.aborted)
+  assert.ok(plugin.models.session.signal.aborted)
+})
 
 test('启动时筛选对话模型、去重、继承预设，仅追加授权的新条目', async (t) => {
   const preset = { id: 'Qwen4-35B-A3B', input: ['text', 'image'], contextWindow: 1000000 }
