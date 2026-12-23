@@ -1,7 +1,10 @@
 {
   "name": "dsh-tongji-agi",
-  "version": "1.1.1",
-  "description": "Tongji University AI platform (AGI) provider route plus a balance and usage panel for the DeepSeek Harness web client.",
+  "version": "1.2.0",
+  "scripts": {
+    "test": "node --test"
+  },
+  "description": "Sync Tongji AGI chat models and monitor account balance and usage in DeepSeek Harness.",
   "license": "MIT",
   "repository": {
     "type": "git",

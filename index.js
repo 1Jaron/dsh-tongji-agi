@@ -1,10 +1,10 @@
 import { Agent, request } from 'node:https'
+import { ModelSync } from './lib/models.js'
+import { TYPERT } from './lib/typert.host.js'
 
 const API_HOST = 'agi.tongji.edu.cn'
 const API_ORIGIN = `https://${API_HOST}`
 const API_BASE = '/api/v1'
-const MODEL_KEY = 'TONGJI_API_KEY'
-const KIMI_MODEL_ID = 'Kimi-K3.1-Pro'
 const ACCOUNT_KEY = 'dsh-tongji-agi/account'
 const REMOTE_METHODS = '@deepseek-ai/dsh-typert-protocol/remote-methods'
 const POLL_INTERVAL = 30_000
@@ -46,7 +46,7 @@ function buildQuery(query) {
 }
 
 function apiRequest(method, path, options = {}) {
-  const { token, body, query, signal, base = API_BASE } = options
+  const { token, body, query, signal, base = API_BASE, maxBytes = Infinity } = options
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted()
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body), 'utf8')
@@ -60,7 +60,12 @@ function apiRequest(method, path, options = {}) {
       { host: API_HOST, path: `${base}${path}${buildQuery(query)}`, method, headers, agent: directAgent(), signal, timeout: REQUEST_TIMEOUT },
       (res) => {
         const chunks = []
-        res.on('data', (chunk) => chunks.push(chunk))
+        let size = 0
+        res.on('data', (chunk) => {
+          size += chunk.length
+          if (size > maxBytes) res.destroy(new Error('tongji response too large'))
+          else chunks.push(chunk)
+        })
         res.on('error', reject)
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8')
@@ -120,20 +125,11 @@ function messageOf(response, fallback) {
   return fallback
 }
 
-function modelConnectionResult(response) {
-  const { status, body } = response
-  if (status === 200 && Array.isArray(body?.data)) {
-    const ids = body.data.map((model) => model?.id).filter((id) => typeof id === 'string' && id.length > 0)
-    return { status: ids.includes(KIMI_MODEL_ID) ? 'ready' : 'model_unavailable' }
-  }
-  const message = [body?.error?.message, body?.message].filter((value) => typeof value === 'string').join(' ')
-  if (status === 403 && /网络环境|网段|ip (?:address |range )?(?:not allowed|restricted)/i.test(message)) {
-    return { status: 'network_restricted' }
-  }
-  if (status === 401 || (status === 403 && /密钥|api[ _-]?key/i.test(message))) {
-    return { status: 'invalid_key' }
-  }
-  return { status: 'request_failed', httpStatus: status || null }
+function fetchModels(key, signal) {
+  return apiRequest('GET', '/models', {
+    base: '/v1', token: key, maxBytes: 2 * 1024 * 1024,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT)]),
+  })
 }
 
 /**
@@ -571,7 +567,8 @@ export class TongjiBalance {
     this.pendingChallenge = undefined
     this.usageRange = undefined
     this.listeners = new Set()
-    this.state = Object.freeze({ ...EMPTY_ACCOUNT_STATE, status: 'idle', serial: 0 })
+    this.models = new ModelSync(ctx, fetchModels, () => this.publish(this.state))
+    this.state = Object.freeze({ ...EMPTY_ACCOUNT_STATE, status: 'idle', serial: 0, modelConnection: this.models.result })
     const timer = setInterval(() => {
       void this.refresh().catch(() => {})
     }, POLL_INTERVAL)
@@ -593,23 +590,8 @@ export class TongjiBalance {
     return this.refresh()
   }
 
-  async checkModelConnection(probe) {
-    try {
-      if (probe !== true) {
-        const info = await this.ctx.credentials.describe(MODEL_KEY)
-        return { status: info.configured ? 'configured' : 'missing_key' }
-      }
-      const key = (await this.ctx.credentials.resolve(MODEL_KEY))?.value
-      if (!key) return { status: 'missing_key' }
-      const response = await apiRequest('GET', '/models', {
-        base: '/v1',
-        token: key,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT),
-      })
-      return modelConnectionResult(response)
-    } catch {
-      return { status: 'request_failed', httpStatus: null }
-    }
+  checkModelConnection(probe) {
+    return this.models.check(probe)
   }
 
   async *watch(signal) {
@@ -689,7 +671,7 @@ export class TongjiBalance {
   }
 
   publish(next) {
-    const frozen = Object.freeze({ ...next, serial: ++this.serial })
+    const frozen = Object.freeze({ ...next, modelConnection: this.models.result, serial: ++this.serial })
     this.state = frozen
     for (const listener of this.listeners) {
       try {
@@ -721,6 +703,7 @@ export class TongjiBalance {
     }
     this.pendingChallenge = undefined
     this.token = outcome.token
+    this.models.afterLogin()
     return outcome.token
   }
 
@@ -736,6 +719,7 @@ export class TongjiBalance {
       challenge.jar.clear()
       this.pendingChallenge = undefined
       this.token = token
+      this.models.afterLogin()
       this.fetchedAt = 0
       return this.refresh()
     })
@@ -965,17 +949,9 @@ Object.defineProperty(TongjiBalance.prototype, REMOTE_METHODS, {
   configurable: true,
   value: Object.freeze({
     version: 1,
-    methods: Object.freeze([
-      { method: 'snapshot', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'refreshBalance', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'checkModelConnection', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'watch', mode: 'stream', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'configure', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'forget', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'submitCode', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'resendCode', invocation: Object.freeze({ kind: 'direct' }) },
-      { method: 'refreshUsage', invocation: Object.freeze({ kind: 'direct' }) },
-    ]),
+    methods: Object.freeze(TYPERT.invocations.map(({ method, invocation, mode }) => ({
+      method, invocation: Object.freeze(invocation), ...(mode && { mode }),
+    }))),
   }),
 })
 

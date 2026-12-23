@@ -3,16 +3,14 @@
 # 读取顺序：profile 的 package.json dsh.profile.bundles → 各 bundle 的 patch →
 # profile 自己的 cordis.patch.yml。本文件属于本包的 bundle 层。
 #
-# patch 是「整行替换 config」而非深合并：这里只写 providers，其余字段回落
-# schema 默认值。llm-pi-ai 在该 profile 里原本没有 provider 条目，所以替换
-# 不会丢掉已有路由（官方 DeepSeek 走 llm-deepseek 两行，与此无关）。
+# patch 整行替换 config。若 profile 自己的 providers 遮蔽了同济路由，
+# 可在设置中手动同步以恢复入口，保留 profile 中的其他路由。
 #
 # 密钥不进配置文件：apiKeyEnv 只是引用名，每次请求经凭据 seam 解析
 # （托管凭据库优先，其次进程环境与 .env）。详见 README「密钥」。
 #
-# 模型 id 以该 key 实际可用的 `GET /v1/models` 为准（2026-11-06 实测 10 个，
-# 其中 Qwen3-Embedding / Qwen3-Reranker 不是对话模型，未列入）。平台文档里的
-# DeepSeek-R1 系列会返回 `400 {"error":{"message":"Invalid model: DeepSeek-R1"}}`。
+# 下列模型为离线预设。插件用 TONGJI_API_KEY 查询 GET /v1/models，
+# 通过宿主 settings 接口追加新的对话模型，保留已有顺序、默认值和自定义配置。
 - id: llm-pi-ai
   name: '@deepseek-ai/dsh-llm-pi-ai'
   config:
@@ -22,53 +20,21 @@
         apiKeyEnv: TONGJI_API_KEY
         api: openai-completions
         baseURL: https://agi.tongji.edu.cn/v1
-        # provider 级默认值；每条 models 项仍显式重复，便于逐模型覆盖。
+        # 平台文本生成页标注的上下文与输入类型。未声明容量的新模型继承下列预算。
         defaultContextWindow: 65536
         defaultMaxTokens: 8192
         models:
-          - id: DeepSeek-V4.1-Flash
-            name: DeepSeek-V4.1-Flash
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: GLM-5.3
-            name: GLM-5.3
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: GLM-5.3-Flash
-            name: GLM-5.3 Flash
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: Qwen3.8-Flash-Next
-            name: Qwen3.8 Flash Next
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: Qwen3.8-27B
-            name: Qwen3.8 27B
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: MiniMax-M3.1-Flash
-            name: MiniMax M3.1 Flash
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: MiMo-V2.6-Pro
-            name: MiMo V2.6 Pro
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: MiMo-V2.6-Flash
-            name: MiMo V2.6 Flash
-            contextWindow: 65536
-            maxTokens: 8192
-            input: [text]
-          - id: Kimi-K3.1-Pro
-            name: Kimi K3.1 Pro
-            input: [text]
+          - { id: DeepSeek-V4.1-Flash, name: DeepSeek-V4.1-Flash, contextWindow: 1000000, maxTokens: 8192, input: [text, image] }
+          - { id: GLM-5.3, name: GLM-5.3, contextWindow: 512000, maxTokens: 8192, input: [text] }
+          - { id: GLM-5.3-Flash, name: GLM-5.3 Flash, contextWindow: 1000000, maxTokens: 8192, input: [text, image] }
+          - { id: Qwen3.8-Flash-Next, name: Qwen3.8 Flash Next, contextWindow: 256000, maxTokens: 8192, input: [text, image] }
+          - { id: Qwen3.8-27B, name: Qwen3.8 27B, contextWindow: 256000, maxTokens: 8192, input: [text, image] }
+          - { id: MiniMax-M3.1-Flash, name: MiniMax M3.1 Flash, contextWindow: 512000, maxTokens: 8192, input: [text, image] }
+          - { id: MiMo-V2.6-Pro, name: MiMo V2.6 Pro, contextWindow: 512000, maxTokens: 8192, input: [text, image] }
+          - { id: MiMo-V2.6-Flash, name: MiMo V2.6 Flash, contextWindow: 1000000, maxTokens: 8192, input: [text] }
+          - { id: Kimi-K3.1-Pro, name: Kimi K3.1 Pro, contextWindow: 512000, input: [text, image] }
+          - { id: Qwen4-35B-A3B, contextWindow: 1000000, input: [text, image] }
+          - { id: Qwen3.8-Max, contextWindow: 256000, input: [text] }
 
       # 同一平台另外两种协议端点，按需取消注释（同一把 key，字段同上）：
       #
